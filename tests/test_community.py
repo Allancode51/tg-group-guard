@@ -362,3 +362,15 @@ def test_points_and_rewards_are_separate_per_group():
     store.add_reward(CHAT, "会员", 100)
     store.add_points(CHAT, 2, 5)
     assert store.checkin_points(-2) == (88, 0) and store.rewards(-2) == [] and store.points(-2, 2) == 0
+
+
+def test_wrong_owner_id_is_ignored_instead_of_crashing():
+    from guard.bot import operator_id
+    assert [operator_id(v) for v in ("MJ9651", "@MJ9651", "", " 12345 ")] == [0, 0, 0, 12345]
+
+
+@scenario()
+async def test_private_start_shows_user_id(w):
+    await w.push(message={"message_id": 1, "date": 1, "from": BOB, "text": "/start", "chat": {"id": 2, "type": "private"},
+                          "entities": [{"type": "bot_command", "offset": 0, "length": 6}]})
+    assert "你的用户 ID：2" in w.said

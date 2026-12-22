@@ -674,6 +674,15 @@ async def set_menu(app: Application) -> None:
         log.warning("命令菜单没设上：%s", error)
 
 
+def operator_id(value: str) -> int:
+    """填错只影响运营者权限，不能让整个机器人起不来。"""
+    value = value.strip()
+    if value and not value.isdecimal():
+        log.warning("OWNER_ID 要填纯数字的用户 ID，不是用户名。私聊机器人发 /start 能看到。这次先忽略。")
+        return 0
+    return int(value or 0)
+
+
 def main() -> None:
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -688,7 +697,7 @@ def main() -> None:
         log.warning("翻译接口没配齐，翻译功能关闭，其他功能照常。")
 
     guard = Guard(Store(os.getenv("DB_PATH", "guard.db")), translator, int(os.getenv("DAILY_TRANSLATE_LIMIT") or 300),
-                  int(os.getenv("OWNER_ID") or 0))
+                  operator_id(os.getenv("OWNER_ID", "")))
     app = Application.builder().token(token).post_init(set_menu).build()
     register(app, guard)
     app.job_queue.run_repeating(guard.sweep_names, 60, first=30)
