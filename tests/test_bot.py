@@ -26,6 +26,7 @@ RIGHTS = dict.fromkeys((
 class FakeTelegram(BaseRequest):
     def __init__(self):
         self.calls, self.members, self.fail, self.bot_is_admin = [], {}, {}, True
+        self.extra_admins, self.chat = [], None
 
     read_timeout = 5
 
@@ -42,8 +43,9 @@ class FakeTelegram(BaseRequest):
         admins = [{"status": "creator", "user": ADMIN, "is_anonymous": False}]
         if self.bot_is_admin:
             admins.append({"status": "administrator", "user": BOT, **RIGHTS})
+        admins += self.extra_admins
         result = {
-            "getMe": BOT, "getChatAdministrators": admins, "copyMessage": {"message_id": message["message_id"]},
+            "getChat": self.chat, "getMe": BOT, "getChatAdministrators": admins, "copyMessage": {"message_id": message["message_id"]},
             "getChatMember": self.members.get(params.get("user_id")),
             "sendMessage": message, "editMessageText": message, "editMessageReplyMarkup": message,
         }.get(name, True)

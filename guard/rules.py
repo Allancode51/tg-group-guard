@@ -149,8 +149,35 @@ def parse_ad(text: str) -> tuple[int, list[tuple[str, str]]]:
         raise ValueError(f"间隔要在 {MIN_AD_MINUTES} 到 10080 分钟之间")
     buttons = []
     for line in filter(None, (line.strip() for line in lines[1:])):
-        label, sep, url = (part.strip() for part in line.partition("|"))
-        if not sep or not label or not re.fullmatch(r"(?:https?|tg)://\S+", url):
+        button = parse_button(line)
+        if not button:
             raise ValueError(f"按钮格式不对：{line}\n正确写法：联系客服 | https://t.me/xxx")
-        buttons.append((label, url))
+        buttons.append(button)
     return minutes, buttons
+
+
+def parse_button(line: str) -> tuple[str, str] | None:
+    label, _, url = (part.strip() for part in line.partition("|"))
+    return (label, url) if label and re.fullmatch(r"(?:https?|tg)://\S+", url) else None
+
+
+def split_buttons(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """把 `文字 | 链接` 的行抽成按钮，其余当正文。"""
+    body, buttons = [], []
+    for line in text.splitlines():
+        button = parse_button(line)
+        buttons.append(button) if button else body.append(line)
+    return "\n".join(body).strip(), buttons
+
+
+def parse_lottery(text: str) -> tuple[str, int, int, int]:
+    """`奖品 | 中奖人数 | 分钟 | 报名积分`，最后一项可以不写。格式不对抛 ValueError。"""
+    parts = [part.strip() for part in text.split("|")]
+    if len(parts) == 3:
+        parts.append("0")
+    if len(parts) != 4 or not parts[0] or not all(part.isdecimal() for part in parts[1:]):
+        raise ValueError("格式：/抽奖 奖品 | 中奖人数 | 多少分钟后开奖 | 报名要多少积分（可不写）\n例如：/抽奖 5U红包 | 3 | 60")
+    winners, minutes, cost = map(int, parts[1:])
+    if not 1 <= winners <= 50 or not 1 <= minutes <= 43200 or cost > 1_000_000:
+        raise ValueError("中奖人数 1 到 50，时间 1 到 43200 分钟（30 天）")
+    return parts[0], winners, minutes, cost

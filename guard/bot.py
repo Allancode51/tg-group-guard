@@ -18,6 +18,7 @@ from telegram.ext import (
 )
 
 from . import rules
+from .community import LOCAL_TIME, Community
 from .store import FEATURES, Store
 from .translate import Translator
 
@@ -32,7 +33,6 @@ MAX_PENDING_TRANSLATIONS = 20
 SWEEP_BATCH = 20           # 每分钟主动查多少个成员的名字
 SWEEP_AGE = 600            # 同一个人最多 10 分钟查一次
 TRANSLATIONS_PER_MINUTE = 15  # Telegram 限制机器人每群每分钟约 20 条，留点余量给警报
-LOCAL_TIME = timezone(timedelta(hours=7))
 
 # 命令：英文名 -> (中文名, 菜单说明, 是否只给管理员)
 COMMANDS = {
@@ -47,31 +47,64 @@ COMMANDS = {
     "ad": ("广告", "回复一条消息，定时重复发", True),
     "ads": ("广告列表", "查看定时广告", True),
     "delad": ("停止广告", "按编号停掉广告", True),
+    "welcome": ("欢迎", "设置欢迎新人的话", True),
+    "reply": ("自动回复", "关键词自动回复", True),
+    "replies": ("回复列表", "查看自动回复", True),
+    "delreply": ("删除回复", "删掉一条自动回复", True),
+    "forcesub": ("强制关注", "关注频道才能发言", True),
+    "stats": ("统计", "发言统计", True),
+    "checkin": ("签到", "每天签到拿积分", False),
+    "points": ("积分", "查看我的积分", False),
+    "rank": ("积分榜", "积分排名", False),
+    "addpoints": ("加分", "回复某人，加减积分", True),
+    "lottery": ("抽奖", "发起抽奖", True),
+    "cancel": ("取消抽奖", "按编号取消抽奖", True),
+    "mute": ("禁言", "回复某人，禁言", True),
+    "unmute": ("解禁", "回复某人，解除限制", True),
+    "kick": ("踢", "回复某人，踢出群", True),
+    "ban": ("拉黑", "回复某人，踢出并拉黑", True),
+    "warn": ("警告", "回复某人，警告一次", True),
     "help": ("帮助", "查看用法", False),
 }
 CHINESE = {chinese: name for name, (chinese, _, _) in COMMANDS.items()}
-BARE = {"设置", "帮助", "广告列表"}  # 单独发这几个词，不加斜杠也认
+BARE = {"设置", "帮助", "广告列表", "统计", "签到", "积分", "积分榜"}  # 单独发这几个词，不加斜杠也认
 
 HELP = """我是群管家，拉我进群并设为管理员（给「删除消息」和「封禁用户」权限）就能用。
 
-在群里发（除了 /地址 和 /帮助，都只有管理员能用）：
-/设置　开关各项功能
-/语言 zh km en　设置翻译语言
-/登记地址 T...　登记收款地址
-/删除地址 T...　删除登记
-/地址　查看登记的地址
-/屏蔽 词　加屏蔽词
-/取消屏蔽 词　删屏蔽词
-/屏蔽词　查看屏蔽词
-/广告 120　回复一条消息，每 120 分钟自动发一次
-/广告列表　查看定时广告
-/停止广告 编号　停掉广告
+【所有人】
+签到　每天拿 10 积分
+积分　看自己的积分
+积分榜　看排名
+/地址　看本群登记的收款地址
 
-「设置」「帮助」「广告列表」不打斜杠也行。"""
+【管理员：设置】
+设置　开关各项功能（新人验证在这里开）
+/语言 zh km en　翻译语言
+/欢迎 欢迎 {名字} 来到 {群名}
+/强制关注 @频道　关注了才能发言
+/自动回复 关键词 | 回复内容
+/回复列表　/删除回复 关键词
 
-INTRO = """大家好，我是群管家：自动翻译、拦广告、核对收款地址、改名提醒。
+【管理员：防骗防广告】
+/登记地址 T...　/删除地址 T...
+/屏蔽 词　/取消屏蔽 词　/屏蔽词
+
+【管理员：运营】
+/广告 120　回复一条消息，每 120 分钟发一次
+广告列表　/停止广告 编号
+/抽奖 奖品 | 中奖人数 | 几分钟后开奖 | 报名积分
+/取消抽奖 编号
+/加分 50　回复某人，扣分写 -50
+统计　发言统计
+
+【管理员：管人，都要回复那个人的消息】
+/禁言 60　/解禁　/踢　/拉黑　/警告 原因
+
+没带斜杠的几个，直接发字就行。"""
+
+INTRO = """大家好，我是群管家：自动翻译、拦广告、核对收款地址、改名提醒、积分抽奖。
 请管理员给我「删除消息」和「封禁用户」权限，再发 /设置。
-说明：开着翻译时，消息会发给翻译接口处理。我不保存聊天内容，只记录成员的名字和用户名。"""
+说明：开着翻译时，消息会发给翻译接口处理。我不保存聊天内容，只记录成员的名字、用户名、发言条数和积分。"""
 
 
 class Guard:
@@ -79,21 +112,26 @@ class Guard:
         self.store = store
         self.translator = translator
         self.daily_limit = daily_limit
-        self.admin_cache: dict[int, tuple[float, dict[int, User]]] = {}
+        self.community = Community(self)
+        self.admin_cache: dict[int, tuple[float, dict[int, ChatMember]]] = {}
         self.history: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=10))
         self.sent: dict[int, deque[float]] = defaultdict(deque)
         self.pending: dict[int, int] = defaultdict(int)
         self.locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     # ---- 权限 ----
-    async def admins(self, bot: Bot, chat_id: int) -> dict[int, User]:
+    async def admins(self, bot: Bot, chat_id: int) -> dict[int, ChatMember]:
         cached = self.admin_cache.get(chat_id)
         if cached and time.time() - cached[0] < 60:
             return cached[1]
-        members = await bot.get_chat_administrators(chat_id)
-        result = {member.user.id: member.user for member in members}
+        result = {member.user.id: member for member in await bot.get_chat_administrators(chat_id)}
         self.admin_cache[chat_id] = (time.time(), result)
         return result
+
+    async def can_restrict(self, bot: Bot, chat_id: int, user_id: int) -> bool:
+        """这个管理员自己有没有封禁权。没有的话，不能借机器人的手去封人。"""
+        member = (await self.admins(bot, chat_id)).get(user_id)
+        return bool(member) and (member.status == ChatMember.OWNER or bool(member.can_restrict_members))
 
     async def sent_by_admin(self, bot: Bot, message: Message) -> bool:
         if message.sender_chat:  # 匿名管理员发言时，sender_chat 就是本群；其他频道身份不算
@@ -113,9 +151,13 @@ class Guard:
             await self.check_identity(context.bot, message.chat, message.from_user)
         if not is_admin and await self.block_spam(context.bot, message):
             raise ApplicationHandlerStop
+        if not is_admin and await self.community.block_unfollowed(context.bot, message):
+            raise ApplicationHandlerStop
         if await self.guard_wallet(context.bot, message, is_admin):
             raise ApplicationHandlerStop
-        if update.message:
+        text = message.text or message.caption or ""
+        if update.message and not text.startswith("/") and not command_name(text):
+            await self.community.on_talk(context.bot, message)
             self.queue_translation(message, context)
 
     # ---- 广告拦截 ----
@@ -138,14 +180,22 @@ class Guard:
 
         note = f"🚫 已删除 {sender_name(message)} 的消息：{reason}。"
         if message.from_user and not message.sender_chat:
-            strikes = self.store.add_strike(chat_id, message.from_user.id)
-            if strikes >= STRIKES_TO_MUTE:
-                until = datetime.now(timezone.utc) + timedelta(hours=MUTE_HOURS)
-                if await self.mute(bot, chat_id, message.from_user.id, until):
-                    self.store.clear_strikes(chat_id, message.from_user.id)
-                    note += f"\n已违规 {strikes} 次，禁言 {MUTE_HOURS} 小时。"
+            note += "\n" + await self.punish(bot, message.chat, message.from_user)
         await self.say(bot, chat_id, note)
         return True
+
+    async def punish(self, bot: Bot, chat: Chat, user: User) -> str:
+        """记一次违规，满次数就禁言。广告拦截和管理员警告共用一个计数。"""
+        strikes = self.store.add_strike(chat.id, user.id)
+        if not strikes:  # 还没见过这个人，先建档再记
+            self.store.observe(chat.id, user.id, user.full_name, user.username or "", time.time())
+            strikes = self.store.add_strike(chat.id, user.id)
+        if strikes >= STRIKES_TO_MUTE:
+            until = datetime.now(timezone.utc) + timedelta(hours=MUTE_HOURS)
+            if await self.mute(bot, chat.id, user.id, until):
+                self.store.clear_strikes(chat.id, user.id)
+                return f"已违规 {strikes} 次，禁言 {MUTE_HOURS} 小时。"
+        return f"第 {strikes} 次违规，满 {STRIKES_TO_MUTE} 次禁言 {MUTE_HOURS} 小时。"
 
     # ---- 地址保护 ----
     async def guard_wallet(self, bot: Bot, message: Message, is_admin: bool) -> bool:
@@ -177,13 +227,14 @@ class Guard:
         return False
 
     # ---- 改名提醒 / 防冒充 ----
-    async def check_identity(self, bot: Bot, chat: Chat, user: User, joined: bool = False) -> None:
+    async def check_identity(self, bot: Bot, chat: Chat, user: User, joined: bool = False) -> bool:
+        """返回 True 表示疑似冒充管理员，已经处理。"""
         now, username = time.time(), user.username or ""
         old = self.store.observe(chat.id, user.id, user.full_name, username, now)
         if joined:
             self.store.mark_joined(chat.id, user.id, now)
         if not (old or joined) or not self.store.enabled(chat.id, "rename"):
-            return
+            return False
         admins = await self.admins(bot, chat.id)
         lines = []
         if old and old[0] != user.full_name:
@@ -193,8 +244,9 @@ class Guard:
 
         target = None
         if user.id not in admins:
-            target = next((a for a in admins.values() if not a.is_bot and impersonates(user, a)), None)
+            target = next((a for a in (m.user for m in admins.values()) if not a.is_bot and impersonates(user, a)), None)
         if target:
+            self.store.take_pending(chat.id, user.id)  # 作废新人验证，免得答对题就解了禁言
             muted = await self.mute(bot, chat.id, user.id)
             head = f"🚨 有人疑似冒充管理员 {target.full_name}（ID {user.id}）"
             tail = "已禁言，等管理员确认。" if muted else "我没有禁言权限，请管理员处理。"
@@ -206,6 +258,7 @@ class Guard:
             await self.say(bot, chat.id, "\n".join([head, *body, tail]), markup=InlineKeyboardMarkup(buttons))
         elif lines:
             await self.say(bot, chat.id, "\n".join([f"✏️ 改名提醒（ID {user.id}）", *lines]))
+        return bool(target)
 
     async def on_chat_member(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         change = update.chat_member
@@ -213,9 +266,15 @@ class Guard:
         user = change.new_chat_member.user
         was, now = is_in_group(change.old_chat_member), is_in_group(change.new_chat_member)
         if now and not user.is_bot:
-            await self.check_identity(context.bot, change.chat, user, joined=not was)
+            suspicious = await self.check_identity(context.bot, change.chat, user, joined=not was)
+            if not was and not suspicious:
+                await self.community.on_join(context.bot, change.chat, change.new_chat_member, change.from_user)
         elif was and not now:
             self.store.forget_member(change.chat.id, user.id)
+            pending = self.store.take_pending(change.chat.id, user.id)
+            if pending:  # 没答题就退群：短暂封一下，清掉禁言状态，下次进来重新答题
+                await self.community.remove(context.bot, change.chat.id, pending[1])
+                await self.community.kick(context.bot, change.chat.id, user.id)
 
     async def on_my_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         change = update.my_chat_member
@@ -248,8 +307,7 @@ class Guard:
     def queue_translation(self, message: Message, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id, text = message.chat_id, message.text or message.caption or ""
         if (
-            not self.translator or not self.store.enabled(chat_id, "translate") or command_name(text) or text.startswith("/")
-            or len(text) > MAX_TRANSLATE_CHARS or not rules.worth_translating(text)
+            not self.translator or not self.store.enabled(chat_id, "translate") or len(text) > MAX_TRANSLATE_CHARS or not rules.worth_translating(text)
         ):
             return
         earlier = list(self.history[chat_id])
@@ -433,7 +491,7 @@ class Guard:
         await self.handler_for(name)(update, context)
 
     def handler_for(self, name: str):
-        handler = getattr(self, f"cmd_{name}")
+        handler = getattr(self, f"cmd_{name}", None) or getattr(self.community, f"cmd_{name}")
         return self.admin_only(handler) if COMMANDS[name][2] else handler
 
     async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -442,6 +500,13 @@ class Guard:
             await query.answer("这条消息太旧了。")
             return
         chat_id = query.message.chat.id
+        kind, *values = query.data.split(":")
+        if kind == "v":
+            await self.community.on_verify(context.bot, query, int(values[0]), int(values[1]))
+            return
+        if kind == "join":
+            await self.community.on_enter(query, int(values[0]))
+            return
         if query.from_user.id not in await self.admins(context.bot, chat_id):
             await query.answer("只有管理员能点。", show_alert=True)
             return
@@ -450,6 +515,9 @@ class Guard:
             self.store.toggle(chat_id, value)
             await query.answer()
             await query.edit_message_reply_markup(self.settings_markup(chat_id))
+            return
+        if not await self.can_restrict(context.bot, chat_id, query.from_user.id):
+            await query.answer("你没有「封禁用户」权限。", show_alert=True)
             return
         try:
             if action == "pass":
@@ -466,14 +534,17 @@ class Guard:
 
     # ---- 动作 ----
     async def say(self, bot: Bot, chat_id: int, text: str, reply_to: int | None = None,
-                  markup: InlineKeyboardMarkup | None = None, silent: bool = False) -> None:
+                  markup: InlineKeyboardMarkup | None = None, silent: bool = False,
+                  parse_mode: str | None = None) -> Message | None:
         try:
-            await bot.send_message(
+            return await bot.send_message(
                 chat_id, text, reply_to_message_id=reply_to, allow_sending_without_reply=True,
                 reply_markup=markup, disable_notification=silent, disable_web_page_preview=True,
+                parse_mode=parse_mode,
             )
         except TelegramError as error:
             log.warning("往群 %s 发消息失败：%s", chat_id, error)
+            return None
 
     async def delete(self, message: Message) -> bool:
         try:
@@ -534,7 +605,7 @@ def register(app: Application, guard: Guard) -> None:
     )
     app.add_handler(ChatMemberHandler(guard.on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(guard.on_my_status, ChatMemberHandler.MY_CHAT_MEMBER))
-    app.add_handler(CallbackQueryHandler(guard.on_button, pattern=r"^(set:\w+|pass:\d+|ban:\d+)$"))
+    app.add_handler(CallbackQueryHandler(guard.on_button, pattern=r"^(set:\w+|pass:\d+|ban:\d+|join:\d+|v:\d+:\d+)$"))
     new = filters.UpdateType.MESSAGE
     app.add_handler(CommandHandler("start", guard.cmd_help, new))
     for name in COMMANDS:
@@ -571,5 +642,6 @@ def main() -> None:
     register(app, guard)
     app.job_queue.run_repeating(guard.sweep_names, 60, first=30)
     app.job_queue.run_repeating(guard.post_ads, 60, first=10)
+    app.job_queue.run_repeating(guard.community.tick, 30, first=15)
     log.info("机器人启动，按 Ctrl+C 停止。")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
