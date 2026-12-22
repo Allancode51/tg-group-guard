@@ -46,3 +46,26 @@ def test_provider_failures_give_no_translation():
 def test_nothing_to_do_when_only_target_is_the_source():
     result, requests = run("你好", "{}", langs=("zh",))
     assert result == {} and requests == []
+
+
+def test_busy_model_falls_back_to_the_next():
+    tried = []
+
+    def handler(request):
+        tried.append(json.loads(request.content)["model"])
+        if tried[-1] == "a":
+            return httpx.Response(503)
+        if tried[-1] == "b":
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"en": "Hi"}'}}]})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await Translator("http://x/v1", "k", "a, b,c", client).translate("你好", ["en"], [])
+
+    assert asyncio.run(go()) == {"en": "Hi"} and tried == ["a", "b", "c"]
+
+
+def test_bad_key_is_not_retried():
+    result, requests = run("你好", "{}", status=401)
+    assert result == {} and len(requests) == 1
