@@ -71,7 +71,7 @@ class World:
     async def message(self, text, user=BOB, kind="message", **extra):
         body = {"message_id": self.count + 10, "date": int(time.time()), "from": user, "text": text,
                 "chat": {"id": CHAT, "type": "supergroup", "title": "G"}, **extra}
-        if text.startswith("/"):
+        if text.startswith("/") and text[1].isascii():  # Telegram 只给英文命令打标记
             body["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
         await self.push(**{kind: body})
 
@@ -208,9 +208,41 @@ async def test_settings_toggle_turns_translation_off(w):
     assert "EN:" not in w.said
 
 
+@scenario()
+async def test_chinese_commands_work_for_admin_only(w):
+    await w.message(f"/登记地址 {TRON}")
+    assert w.store.wallets(CHAT) == [] and "只有管理员" in w.said
+    await w.message(f"/登记地址 {TRON}", user=ADMIN)
+    assert w.store.wallets(CHAT) == [TRON]
+    await w.message("/屏蔽 日赚过万", user=ADMIN)
+    assert w.store.words(CHAT) == ["日赚过万"]
+    await w.message("/地址")
+    assert "本群登记的收款地址" in w.said and "EN:" not in w.said
+
+
+@scenario()
+async def test_bare_word_opens_settings_for_admin_but_not_members(w):
+    await w.message("设置")
+    assert "点一下开关" not in w.said
+    await w.message("设置", user=ADMIN)
+    assert "点一下开关" in w.said
+    await w.message("设置一下时间", user=ADMIN)
+    assert w.said.count("点一下开关") == 1 and "EN:设置一下时间" in w.said
+
+
+@scenario()
+async def test_menu_is_accepted_by_telegram_rules(w):
+    import re
+    from guard.bot import set_menu
+    await set_menu(w.app)
+    menu = w.did("setMyCommands")[0]["commands"]
+    assert all(re.fullmatch(r"[a-z0-9_]{1,32}", c["command"]) for c in menu)
+    assert menu[0] == {"command": "settings", "description": "设置：开关各项功能"}
+
+
 async def make_ad(w):
     source = {"message_id": 7, "date": 1, "chat": {"id": CHAT, "type": "supergroup"}, "text": "开会员找我"}
-    await w.message("/ad 60\n联系客服 | https://t.me/x", user=ADMIN, reply_to_message=source)
+    await w.message("/广告 60\n联系客服 | https://t.me/x", user=ADMIN, reply_to_message=source)
 
 
 @scenario()

@@ -139,11 +139,11 @@ def worth_translating(text: str) -> bool:
 
 
 def parse_ad(text: str) -> tuple[int, list[tuple[str, str]]]:
-    """第一行 `/ad 分钟数`，后面每行一个按钮 `文字 | 链接`。格式不对抛 ValueError。"""
+    """第一行 `/广告 分钟数`，后面每行一个按钮 `文字 | 链接`。格式不对抛 ValueError。"""
     lines = text.strip().splitlines()
     head = lines[0].split()
     if len(head) != 2 or not head[1].isdecimal():
-        raise ValueError("第一行要写间隔分钟数，例如：/ad 120")
+        raise ValueError("第一行要写间隔分钟数，例如：/广告 120")
     minutes = int(head[1])
     if not MIN_AD_MINUTES <= minutes <= 10080:
         raise ValueError(f"间隔要在 {MIN_AD_MINUTES} 到 10080 分钟之间")

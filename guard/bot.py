@@ -34,23 +34,43 @@ SWEEP_AGE = 600            # 同一个人最多 10 分钟查一次
 TRANSLATIONS_PER_MINUTE = 15  # Telegram 限制机器人每群每分钟约 20 条，留点余量给警报
 LOCAL_TIME = timezone(timedelta(hours=7))
 
+# 命令：英文名 -> (中文名, 菜单说明, 是否只给管理员)
+COMMANDS = {
+    "settings": ("设置", "开关各项功能", True),
+    "langs": ("语言", "设置翻译语言", True),
+    "wallets": ("地址", "查看登记的收款地址", False),
+    "addwallet": ("登记地址", "登记收款地址", True),
+    "delwallet": ("删除地址", "删除登记的地址", True),
+    "words": ("屏蔽词", "查看屏蔽词", True),
+    "block": ("屏蔽", "加屏蔽词", True),
+    "unblock": ("取消屏蔽", "删屏蔽词", True),
+    "ad": ("广告", "回复一条消息，定时重复发", True),
+    "ads": ("广告列表", "查看定时广告", True),
+    "delad": ("停止广告", "按编号停掉广告", True),
+    "help": ("帮助", "查看用法", False),
+}
+CHINESE = {chinese: name for name, (chinese, _, _) in COMMANDS.items()}
+BARE = {"设置", "帮助", "广告列表"}  # 单独发这几个词，不加斜杠也认
+
 HELP = """我是群管家，拉我进群并设为管理员（给「删除消息」和「封禁用户」权限）就能用。
 
-管理员命令（在群里发）：
-/settings 开关各项功能
-/langs zh km en 设置翻译语言
-/addwallet 地址　登记收款地址
-/delwallet 地址　删除登记
-/wallets 查看登记的地址（所有人可用）
-/block 词　加屏蔽词
-/unblock 词　删屏蔽词
-/words 查看屏蔽词
-/ad 120　回复一条消息，每 120 分钟自动发一次
-/ads 查看定时广告
-/delad 编号　停掉广告"""
+在群里发（除了 /地址 和 /帮助，都只有管理员能用）：
+/设置　开关各项功能
+/语言 zh km en　设置翻译语言
+/登记地址 T...　登记收款地址
+/删除地址 T...　删除登记
+/地址　查看登记的地址
+/屏蔽 词　加屏蔽词
+/取消屏蔽 词　删屏蔽词
+/屏蔽词　查看屏蔽词
+/广告 120　回复一条消息，每 120 分钟自动发一次
+/广告列表　查看定时广告
+/停止广告 编号　停掉广告
+
+「设置」「帮助」「广告列表」不打斜杠也行。"""
 
 INTRO = """大家好，我是群管家：自动翻译、拦广告、核对收款地址、改名提醒。
-请管理员给我「删除消息」和「封禁用户」权限，再发 /settings 设置。
+请管理员给我「删除消息」和「封禁用户」权限，再发 /设置。
 说明：开着翻译时，消息会发给翻译接口处理。我不保存聊天内容，只记录成员的名字和用户名。"""
 
 
@@ -134,7 +154,7 @@ class Guard:
         text = message.text or message.caption or ""
         if not self.store.enabled(chat_id, "wallet"):
             return False
-        if is_admin and text.startswith(("/addwallet", "/delwallet")):
+        if is_admin and command_name(text) in ("addwallet", "delwallet"):
             return False
         registered = [a for item in self.store.wallets(chat_id) for a in rules.find_addresses(item)]
         if not registered:
@@ -145,13 +165,13 @@ class Guard:
             await self.say(
                 bot, chat_id,
                 f"🚨 小心调包！{sender_name(message)} 发的地址跟本群登记的很像，但不是同一个，千万别转账。"
-                + ("消息已删除。" if deleted else "") + "\n正确地址发 /wallets 查看。",
+                + ("消息已删除。" if deleted else "") + "\n正确地址发 /地址 查看。",
                 None if deleted else message.message_id,
             )
             return deleted
         if "unknown" in verdicts:
             await self.say(
-                bot, chat_id, "⚠️ 这不是本群登记的收款地址。转账前先找管理员核实，登记的地址发 /wallets 查看。",
+                bot, chat_id, "⚠️ 这不是本群登记的收款地址。转账前先找管理员核实，登记的地址发 /地址 查看。",
                 message.message_id,
             )
         return False
@@ -228,7 +248,7 @@ class Guard:
     def queue_translation(self, message: Message, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id, text = message.chat_id, message.text or message.caption or ""
         if (
-            not self.translator or not self.store.enabled(chat_id, "translate") or text.startswith("/")
+            not self.translator or not self.store.enabled(chat_id, "translate") or command_name(text) or text.startswith("/")
             or len(text) > MAX_TRANSLATE_CHARS or not rules.worth_translating(text)
         ):
             return
@@ -314,7 +334,7 @@ class Guard:
         langs = list(dict.fromkeys(arg.lower() for arg in context.args))
         if not langs or any(lang not in rules.LANGS for lang in langs):
             current = " ".join(self.store.langs(update.message.chat_id))
-            await update.message.reply_text(f"现在是：{current}\n可选：{' '.join(rules.LANGS)}\n例如：/langs zh km en")
+            await update.message.reply_text(f"现在是：{current}\n可选：{' '.join(rules.LANGS)}\n例如：/语言 zh km en")
             return
         self.store.set_langs(update.message.chat_id, langs)
         await update.message.reply_text(f"翻译语言已改为：{' '.join(langs)}")
@@ -322,7 +342,7 @@ class Guard:
     async def cmd_addwallet(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         found = rules.find_addresses(" ".join(context.args))
         if not found:
-            await update.message.reply_text("没认出地址。支持 TRON（T 开头）、EVM（0x 开头）、TON（UQ/EQ 开头）。\n例如：/addwallet T...")
+            await update.message.reply_text("没认出地址。支持 TRON（T 开头）、EVM（0x 开头）、TON（UQ/EQ 开头）。\n例如：/登记地址 T...")
             return
         for address in found:
             self.store.add_wallet(update.message.chat_id, address.text)
@@ -343,7 +363,7 @@ class Guard:
     async def cmd_block(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         word = " ".join(context.args).strip()
         if len(word) < 2:
-            await update.message.reply_text("屏蔽词至少两个字，例如：/block 日赚过万")
+            await update.message.reply_text("屏蔽词至少两个字，例如：/屏蔽 日赚过万")
             return
         self.store.add_word(update.message.chat_id, word)
         await update.message.reply_text(f"已屏蔽：{word}")
@@ -351,18 +371,18 @@ class Guard:
     async def cmd_unblock(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         word = " ".join(context.args).strip()
         done = self.store.remove_word(update.message.chat_id, word)
-        await update.message.reply_text(f"已取消屏蔽：{word}" if done else "没有这个屏蔽词，发 /words 查看。")
+        await update.message.reply_text(f"已取消屏蔽：{word}" if done else "没有这个屏蔽词，发 /屏蔽词 查看。")
 
     async def cmd_words(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         words = self.store.words(update.message.chat_id)
-        await update.message.reply_text("屏蔽词：\n" + "\n".join(words) if words else "还没有屏蔽词，用 /block 添加。")
+        await update.message.reply_text("屏蔽词：\n" + "\n".join(words) if words else "还没有屏蔽词，用 /屏蔽 添加。")
 
     async def cmd_ad(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
         source = message.reply_to_message
         if not source:
             await message.reply_text(
-                "先发一条广告（文字、图片、视频都行），再回复它：\n/ad 120\n联系客服 | https://t.me/xxx\n\n"
+                "先发一条广告（文字、图片、视频都行），再回复它：\n/广告 120\n联系客服 | https://t.me/xxx\n\n"
                 "意思是每 120 分钟发一次，下面带一个按钮。按钮可以不写，也可以写多行。"
             )
             return
@@ -372,12 +392,12 @@ class Guard:
             await message.reply_text(str(error))
             return
         if len(self.store.ads(message.chat_id)) >= MAX_ADS:
-            await message.reply_text(f"每个群最多 {MAX_ADS} 条广告，先用 /delad 停掉一条。")
+            await message.reply_text(f"每个群最多 {MAX_ADS} 条广告，先用 /停止广告 停掉一条。")
             return
         ad_id = self.store.add_ad(message.chat_id, source.message_id, minutes, buttons, time.time())
         await message.reply_text(
             f"广告 {ad_id} 已设好，一分钟内发第一条，之后每 {minutes} 分钟一条。\n"
-            f"原消息别删，删了就发不出来。停掉用 /delad {ad_id}"
+            f"原消息别删，删了就发不出来。停掉用 /停止广告 {ad_id}"
         )
 
     async def cmd_ads(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -391,7 +411,7 @@ class Guard:
     async def cmd_delad(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         arg = context.args[0] if context.args else ""
         done = arg.isdecimal() and self.store.remove_ad(update.message.chat_id, int(arg))
-        await update.message.reply_text(f"广告 {arg} 已停。" if done else "没有这个编号，发 /ads 查看。")
+        await update.message.reply_text(f"广告 {arg} 已停。" if done else "没有这个编号，发 /广告列表 查看。")
 
     def admin_only(self, handler):
         async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -400,6 +420,21 @@ class Guard:
             else:
                 await update.message.reply_text("这个命令只有管理员能用。")
         return wrapped
+
+    async def on_chinese_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Telegram 只认英文命令，「/设置」会当普通文字送来，在这里转给对应的处理函数。"""
+        text = update.message.text
+        name = command_name(text)
+        if not name:
+            return
+        if not text.startswith("/") and COMMANDS[name][2] and not await self.sent_by_admin(context.bot, update.message):
+            return  # 普通群员聊天时说了句「设置」，不搭理
+        context.args = text.split()[1:]
+        await self.handler_for(name)(update, context)
+
+    def handler_for(self, name: str):
+        handler = getattr(self, f"cmd_{name}")
+        return self.admin_only(handler) if COMMANDS[name][2] else handler
 
     async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -455,6 +490,15 @@ class Guard:
             return False
 
 
+def command_name(text: str) -> str | None:
+    """「/设置」「/addwallet T...」「设置」-> 英文命令名；不是命令返回 None。"""
+    head = text.split(maxsplit=1)[0] if text.strip() else ""
+    if head.startswith("/"):
+        name = head[1:].split("@")[0].lower()
+        return CHINESE.get(name) or (name if name in COMMANDS else None)
+    return CHINESE[text.strip()] if text.strip() in BARE else None
+
+
 def at(username: str) -> str:
     return f"@{username}" if username else "（无）"
 
@@ -492,11 +536,21 @@ def register(app: Application, guard: Guard) -> None:
     app.add_handler(ChatMemberHandler(guard.on_my_status, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(guard.on_button, pattern=r"^(set:\w+|pass:\d+|ban:\d+)$"))
     new = filters.UpdateType.MESSAGE
-    app.add_handler(CommandHandler(["start", "help"], guard.cmd_help, new))
-    app.add_handler(CommandHandler("wallets", guard.cmd_wallets, new & groups))
-    for name in ("settings", "langs", "addwallet", "delwallet", "block", "unblock", "words", "ad", "ads", "delad"):
-        app.add_handler(CommandHandler(name, guard.admin_only(getattr(guard, f"cmd_{name}")), new & groups))
+    app.add_handler(CommandHandler("start", guard.cmd_help, new))
+    for name in COMMANDS:
+        where = new if name == "help" else new & groups
+        app.add_handler(CommandHandler(name, guard.handler_for(name), where))
+    app.add_handler(MessageHandler(new & groups & filters.TEXT & ~filters.COMMAND, guard.on_chinese_command))
     app.add_error_handler(on_error)
+
+
+async def set_menu(app: Application) -> None:
+    """打斜杠时弹出的菜单。命令名只能是英文，说明用中文。"""
+    menu = [(name, f"{chinese}：{about}") for name, (chinese, about, _) in COMMANDS.items()]
+    try:
+        await app.bot.set_my_commands(menu)
+    except TelegramError as error:
+        log.warning("命令菜单没设上：%s", error)
 
 
 def main() -> None:
@@ -513,7 +567,7 @@ def main() -> None:
         log.warning("翻译接口没配齐，翻译功能关闭，其他功能照常。")
 
     guard = Guard(Store(os.getenv("DB_PATH", "guard.db")), translator, int(os.getenv("DAILY_TRANSLATE_LIMIT", "300")))
-    app = Application.builder().token(token).build()
+    app = Application.builder().token(token).post_init(set_menu).build()
     register(app, guard)
     app.job_queue.run_repeating(guard.sweep_names, 60, first=30)
     app.job_queue.run_repeating(guard.post_ads, 60, first=10)
