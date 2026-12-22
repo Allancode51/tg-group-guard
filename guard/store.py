@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS points(
   chat INTEGER, user INTEGER, points INTEGER NOT NULL DEFAULT 0, checkin TEXT, PRIMARY KEY(chat, user));
 CREATE TABLE IF NOT EXISTS lotteries(
   id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, prize TEXT, winners INTEGER, ends REAL, cost INTEGER);
+CREATE TABLE IF NOT EXISTS rewards(id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, name TEXT, cost INTEGER);
+CREATE TABLE IF NOT EXISTS orders(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER, user INTEGER, name TEXT, reward TEXT, cost INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS invite_links(chat INTEGER, user INTEGER, link TEXT, PRIMARY KEY(chat, user));
+CREATE TABLE IF NOT EXISTS invites(
+  chat INTEGER, user INTEGER, inviter INTEGER, due REAL, status TEXT, points INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(chat, user));
 CREATE TABLE IF NOT EXISTS entries(lottery INTEGER, user INTEGER, name TEXT, PRIMARY KEY(lottery, user));
 """
 
@@ -57,6 +64,7 @@ class Lottery:
 
 CHAT_TABLES = (
     "settings", "wallets", "words", "members", "usage", "replies", "pending", "activity", "points", "lotteries",
+    "rewards", "orders", "invite_links", "invites",
 )
 
 
@@ -64,6 +72,11 @@ class Store:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.executescript(SCHEMA)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(points)")}
+        if "streak" not in columns:  # 旧数据库补上连签天数
+            self.db.execute("ALTER TABLE points ADD COLUMN streak INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("ALTER TABLE points ADD COLUMN total INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE points SET streak=1, total=1 WHERE checkin IS NOT NULL")
 
     # ---- 设置 ----
     def _get(self, chat: int, key: str, default: str) -> str:
@@ -97,6 +110,26 @@ class Store:
 
     def set_channel(self, chat: int, channel: str) -> None:
         self._set(chat, "channel", channel)
+
+    def checkin_points(self, chat: int) -> tuple[int, int]:
+        """(每次签到给多少分, 每多连签一天加多少分)"""
+        base, bonus = self._get(chat, "checkin_points", "88 0").split()
+        return int(base), int(bonus)
+
+    def set_checkin_points(self, chat: int, base: int, bonus: int) -> None:
+        self._set(chat, "checkin_points", f"{base} {bonus}")
+
+    def invite_points(self, chat: int) -> int:
+        return int(self._get(chat, "invite_points", "88"))
+
+    def set_invite_points(self, chat: int, points: int) -> None:
+        self._set(chat, "invite_points", str(points))
+
+    def checkin_buttons(self, chat: int) -> list[tuple[str, str]]:
+        return [tuple(pair) for pair in json.loads(self._get(chat, "checkin_buttons", "[]"))]
+
+    def set_checkin_buttons(self, chat: int, buttons: list[tuple[str, str]]) -> None:
+        self._set(chat, "checkin_buttons", json.dumps(buttons, ensure_ascii=False))
 
     # ---- 钱包地址 / 屏蔽词 ----
     def wallets(self, chat: int) -> list[str]:
@@ -244,11 +277,20 @@ class Store:
         self.db.execute("UPDATE points SET points=MAX(0, points+?) WHERE chat=? AND user=?", (amount, chat, user))
         return self.points(chat, user)
 
-    def check_in(self, chat: int, user: int, day: str) -> bool:
+    def check_in(self, chat: int, user: int, day: str, yesterday: str) -> tuple[int, int, int] | None:
+        """返回 (今天第几位, 连签天数, 累计天数)；今天签过了返回 None。"""
         self.db.execute("INSERT OR IGNORE INTO points(chat,user) VALUES(?,?)", (chat, user))
-        return self.db.execute(
-            "UPDATE points SET checkin=? WHERE chat=? AND user=? AND checkin IS NOT ?", (day, chat, user, day)
-        ).rowcount > 0
+        done = self.db.execute(
+            "UPDATE points SET streak=CASE WHEN checkin=? THEN streak+1 ELSE 1 END, total=total+1, checkin=? "
+            "WHERE chat=? AND user=? AND checkin IS NOT ?", (yesterday, day, chat, user, day)
+        ).rowcount
+        if not done:
+            return None
+        rank = self.db.execute("SELECT COUNT(*) FROM points WHERE chat=? AND checkin=?", (chat, day)).fetchone()[0]
+        streak, total = self.db.execute(
+            "SELECT streak, total FROM points WHERE chat=? AND user=?", (chat, user)
+        ).fetchone()
+        return rank, streak, total
 
     def top_points(self, chat: int, limit: int) -> list[tuple[str, int]]:
         return self.db.execute(
@@ -256,6 +298,90 @@ class Store:
             "LEFT JOIN members m ON m.chat=p.chat AND m.user=p.user "
             "WHERE p.chat=? AND p.points>0 ORDER BY p.points DESC LIMIT ?", (chat, limit)
         ).fetchall()
+
+    # ---- 积分兑换 ----
+    def rewards(self, chat: int) -> list[tuple[int, str, int]]:
+        return self.db.execute("SELECT id, name, cost FROM rewards WHERE chat=? ORDER BY cost", (chat,)).fetchall()
+
+    def add_reward(self, chat: int, name: str, cost: int) -> None:
+        self.db.execute("INSERT INTO rewards(chat,name,cost) VALUES(?,?,?)", (chat, name, cost))
+
+    def remove_reward(self, chat: int, reward_id: int) -> bool:
+        return self.db.execute("DELETE FROM rewards WHERE chat=? AND id=?", (chat, reward_id)).rowcount > 0
+
+    def add_order(self, chat: int, user: int, name: str, reward: str, cost: int) -> int:
+        return self.db.execute(
+            "INSERT INTO orders(chat,user,name,reward,cost,status) VALUES(?,?,?,?,?,'待发货')",
+            (chat, user, name, reward, cost),
+        ).lastrowid
+
+    def close_order(self, chat: int, order_id: int, status: str) -> tuple[int, int] | None:
+        """只有待发货的能改状态，返回 (用户, 积分)。"""
+        rows = self.db.execute(
+            "UPDATE orders SET status=? WHERE chat=? AND id=? AND status='待发货' RETURNING user, cost",
+            (status, chat, order_id),
+        ).fetchall()
+        return rows[0] if rows else None
+
+    def orders(self, chat: int, limit: int) -> list[tuple[int, str, str, str]]:
+        return self.db.execute(
+            "SELECT id, name, reward, status FROM orders WHERE chat=? ORDER BY id DESC LIMIT ?", (chat, limit)
+        ).fetchall()
+
+    # ---- 邀请 ----
+    def invite_link(self, chat: int, user: int) -> str:
+        row = self.db.execute("SELECT link FROM invite_links WHERE chat=? AND user=?", (chat, user)).fetchone()
+        return row[0] if row else ""
+
+    def save_invite_link(self, chat: int, user: int, link: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO invite_links VALUES(?,?,?)", (chat, user, link))
+
+    def link_owner(self, chat: int, link: str) -> int | None:
+        row = self.db.execute("SELECT user FROM invite_links WHERE chat=? AND link=?", (chat, link)).fetchone()
+        return row[0] if row else None
+
+    def been_here(self, chat: int, user: int) -> bool:
+        """以前在群里发过言或拿过积分，就不算新人。"""
+        return any(
+            self.db.execute(f"SELECT 1 FROM {table} WHERE chat=? AND user=?", (chat, user)).fetchone()
+            for table in ("points", "activity")
+        )
+
+    def add_invite(self, chat: int, user: int, inviter: int, due: float) -> None:
+        # 发过分又退群的 (void) 不再计，免得反复进出刷分
+        self.db.execute(
+            "INSERT INTO invites(chat,user,inviter,due,status) VALUES(?,?,?,?,'pending') "
+            "ON CONFLICT(chat,user) DO UPDATE SET inviter=excluded.inviter, due=excluded.due, status='pending' "
+            "WHERE status='left'", (chat, user, inviter, due),
+        )
+
+    def due_invites(self, now: float, limit: int) -> list[tuple[int, int, int]]:
+        return self.db.execute(
+            "SELECT chat, user, inviter FROM invites WHERE status='pending' AND due<=? ORDER BY due LIMIT ?", (now, limit)
+        ).fetchall()
+
+    def delay_invite(self, chat: int, user: int, due: float) -> None:
+        self.db.execute("UPDATE invites SET due=? WHERE chat=? AND user=?", (due, chat, user))
+
+    def pay_invite(self, chat: int, user: int, inviter: int, points: int) -> None:
+        self.db.execute("UPDATE invites SET status='paid', points=? WHERE chat=? AND user=?", (points, chat, user))
+        self.add_points(chat, inviter, points)
+
+    def invitee_left(self, chat: int, user: int) -> None:
+        """被邀请的人退群：没发分就作废，发过分就扣回来。"""
+        row = self.db.execute(
+            "SELECT inviter, status, points FROM invites WHERE chat=? AND user=?", (chat, user)
+        ).fetchone()
+        if row and row[1] == "paid":
+            self.add_points(chat, row[0], -row[2])
+            self.db.execute("UPDATE invites SET status='void' WHERE chat=? AND user=?", (chat, user))
+        elif row and row[1] == "pending":
+            self.db.execute("UPDATE invites SET status='left' WHERE chat=? AND user=?", (chat, user))
+
+    def invite_counts(self, chat: int, inviter: int) -> tuple[int, int]:
+        """(已算数, 等 24 小时)"""
+        count = "SELECT COUNT(*) FROM invites WHERE chat=? AND inviter=? AND status=?"
+        return tuple(self.db.execute(count, (chat, inviter, s)).fetchone()[0] for s in ("paid", "pending"))
 
     # ---- 抽奖 ----
     def add_lottery(self, chat: int, prize: str, winners: int, ends: float, cost: int) -> int:

@@ -24,7 +24,10 @@ log = logging.getLogger(__name__)
 LOCAL_TIME = timezone(timedelta(hours=7))
 VERIFY_SECONDS = 300
 KICK_SECONDS = 60          # Telegram 把 30 秒以内的封禁当永久，所以踢人用 60 秒
-CHECKIN_POINTS = 10
+MAX_STREAK_BONUS_DAYS = 7  # 连签加分最多按 7 天算
+MAX_REWARDS = 10
+INVITE_SECONDS = 24 * 3600  # 拉来的人待满 24 小时才算数
+CONFIRM_SECONDS = 30
 DAILY_TALK_POINTS = 30     # 每条发言 1 分，每天最多 30 分
 FOLLOW_CACHE_SECONDS = 300
 PROMPT_COOLDOWN = 60
@@ -43,6 +46,7 @@ class Community:
         self.followers: dict[tuple[str, int], float] = {}      # (频道, 用户) -> 上次确认已关注的时间
         self.cooldown: dict[tuple, float] = {}
         self.last_welcome: dict[int, int] = {}
+        self.confirming: dict[tuple[int, int], tuple[int, float]] = {}  # (群, 用户) -> (奖励, 第一次点的时间)
 
     def ready(self, key: tuple, seconds: float) -> bool:
         """同一件事隔够时间才再做一次，防刷屏。"""
@@ -245,19 +249,35 @@ class Community:
         message = update.message
         if not await self.points_on(message):
             return
-        user_id = message.from_user.id
-        if self.store.check_in(message.chat_id, user_id, today()):
-            total = self.store.add_points(message.chat_id, user_id, CHECKIN_POINTS)
-            await message.reply_text(f"✅ 签到成功，+{CHECKIN_POINTS} 分，现有 {total} 分。")
-        else:
-            await message.reply_text(f"今天签过了，现有 {self.store.points(message.chat_id, user_id)} 分。")
+        chat_id, user_id = message.chat_id, message.from_user.id
+        result = self.store.check_in(chat_id, user_id, today(), today(-1))
+        if not result:
+            await message.reply_text(f"今天签过了，现有 {self.store.points(chat_id, user_id)} 分。")
+            return
+        rank, streak, days = result
+        base, bonus = self.store.checkin_points(chat_id)
+        extra = bonus * (min(streak, MAX_STREAK_BONUS_DAYS) - 1)
+        total = self.store.add_points(chat_id, user_id, base + extra)
+        text = (
+            f"🎉 签到成功！你是今天第 {rank} 位\n获得 {base + extra} 积分"
+            + (f"（含连签奖励 {extra}）" if extra else "")
+            + f"\n连续 {streak} 天，累计 {days} 天\n现有 {total} 积分"
+        )
+        rewards = self.store.rewards(chat_id)
+        if rewards:
+            text += "\n\n🎁 积分兑换：\n" + "\n".join(f"{cost} 积分　{name}" for _, name, cost in rewards)
+            text += "\n发「兑换」就能换，积分不能折现。"
+        text += "\n\n聊天和拉新人也有积分，发「邀请链接」拿你的专属链接。"
+        await message.reply_text(
+            text, reply_markup=link_markup(self.store.checkin_buttons(chat_id)), disable_web_page_preview=True
+        )
 
     async def cmd_points(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
         if await self.points_on(message):
             await message.reply_text(
                 f"你有 {self.store.points(message.chat_id, message.from_user.id)} 分。\n"
-                f"每天签到 +{CHECKIN_POINTS}，发言每条 +1（每天最多 {DAILY_TALK_POINTS}）。"
+                f"每天签到 +{self.store.checkin_points(message.chat_id)[0]}，拉一个新人 +{self.store.invite_points(message.chat_id)}，发言每条 +1（每天最多 {DAILY_TALK_POINTS}）。"
             )
 
     async def cmd_rank(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -272,6 +292,168 @@ class Community:
             return
         total = self.store.add_points(message.chat_id, user.id, int(arg))
         await message.reply_text(f"{user.full_name} 现有 {total} 分。")
+
+    async def cmd_setcheckin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, args = update.message, argument(update.message).split()
+        if len(args) not in (1, 2) or not all(a.isdecimal() and int(a) <= 100_000 for a in args) or int(args[0]) < 1:
+            base, bonus = self.store.checkin_points(message.chat_id)
+            await message.reply_text(
+                f"现在每次签到 {base} 分，每多连签一天加 {bonus} 分（最多按 {MAX_STREAK_BONUS_DAYS} 天算）。\n"
+                "改分数：/签到积分 88\n带连签奖励：/签到积分 88 10"
+            )
+            return
+        base, bonus = int(args[0]), int(args[1]) if len(args) == 2 else 0
+        self.store.set_checkin_points(message.chat_id, base, bonus)
+        await message.reply_text(f"好了，每次签到 {base} 分" + (f"，每多连签一天加 {bonus} 分。" if bonus else "。"))
+
+    async def cmd_checkinbuttons(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, arg = update.message, argument(update.message)
+        if arg in OFF:
+            self.store.set_checkin_buttons(message.chat_id, [])
+            await message.reply_text("签到按钮已去掉。")
+            return
+        body, buttons = rules.split_buttons(arg)
+        if body or not 1 <= len(buttons) <= 8:
+            await message.reply_text("每行一个按钮，最多 8 个：\n/签到按钮\n代开会员 | https://t.me/xxx\n兑换记录 | https://t.me/xxx\n\n去掉：/签到按钮 关")
+            return
+        self.store.set_checkin_buttons(message.chat_id, buttons)
+        await message.reply_text(f"好了，签到消息下面会带 {len(buttons)} 个按钮。")
+
+    # ---- 兑换 ----
+    async def cmd_addreward(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        name, _, cost = (part.strip() for part in argument(message).partition("|"))
+        if not name or len(name) > 40 or not cost.isdecimal() or not 1 <= int(cost) <= 100_000_000:
+            await message.reply_text("格式：/兑换奖励 名称 | 需要的积分\n例如：/兑换奖励 三个月飞机会员 | 11111")
+            return
+        if len(self.store.rewards(message.chat_id)) >= MAX_REWARDS:
+            await message.reply_text(f"每个群最多 {MAX_REWARDS} 个奖励，先用 /删除奖励 删一个。")
+            return
+        self.store.add_reward(message.chat_id, name, int(cost))
+        await message.reply_text(f"已加上：{name}，{cost} 积分。\n\n" + self.reward_list(message.chat_id))
+
+    def reward_list(self, chat_id: int) -> str:
+        return "现在的奖励：\n" + (
+            "\n".join(f"编号 {i}：{name}，{cost} 积分" for i, name, cost in self.store.rewards(chat_id)) or "没有"
+        )
+
+    async def cmd_delreward(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, arg = update.message, argument(update.message)
+        done = arg.isdecimal() and self.store.remove_reward(message.chat_id, int(arg))
+        await message.reply_text(("已删除。\n\n" if done else "写上编号，例如：/删除奖励 1\n\n") + self.reward_list(message.chat_id))
+
+    async def cmd_redeem(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if not await self.points_on(message):
+            return
+        rewards = self.store.rewards(message.chat_id)
+        if not rewards:
+            await message.reply_text("本群还没设兑换奖励。")
+            return
+        rows = [[InlineKeyboardButton(f"{name}　{cost} 积分", callback_data=f"r:{i}")] for i, name, cost in rewards]
+        have = self.store.points(message.chat_id, message.from_user.id)
+        await message.reply_text(f"你有 {have} 积分。点一下要换的，再点一次确认：", reply_markup=InlineKeyboardMarkup(rows))
+
+    async def on_redeem(self, bot: Bot, query: CallbackQuery, reward_id: int) -> None:
+        chat_id, user = query.message.chat.id, query.from_user
+        reward = next((r for r in self.store.rewards(chat_id) if r[0] == reward_id), None)
+        if not reward or not self.store.enabled(chat_id, "points"):
+            await query.answer("这个奖励已经下架了。", show_alert=True)
+            return
+        _, name, cost = reward
+        have = self.store.points(chat_id, user.id)
+        if have < cost:
+            await query.answer(f"积分不够：要 {cost}，你有 {have}。", show_alert=True)
+            return
+        first = self.confirming.pop((chat_id, user.id), None)
+        if not first or first[0] != reward_id or time.monotonic() - first[1] > CONFIRM_SECONDS:
+            self.confirming[(chat_id, user.id)] = (reward_id, time.monotonic())
+            await query.answer(f"用 {cost} 积分换「{name}」？{CONFIRM_SECONDS} 秒内再点一次确认。", show_alert=True)
+            return
+        self.store.add_points(chat_id, user.id, -cost)
+        order_id = self.store.add_order(chat_id, user.id, user.full_name, name, cost)
+        await query.answer("兑换成功，等管理员发货。")
+        owner = next(
+            (m.user for m in (await self.guard.admins(bot, chat_id)).values() if m.status == ChatMember.OWNER), None
+        )
+        call = f'\n<a href="tg://user?id={owner.id}">{html.escape(owner.full_name)}</a> 请处理' if owner else ""
+        sent = await self.guard.say(
+            bot, chat_id,
+            f'🎁 兑换单 {order_id}\n<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>（ID {user.id}）'
+            f"用 {cost} 积分换了：{html.escape(name)}{call}",
+            markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ 已发货", callback_data=f"done:{order_id}"),
+                InlineKeyboardButton("↩️ 退回积分", callback_data=f"back:{order_id}"),
+            ]]), parse_mode="HTML",
+        )
+        if not sent and self.store.close_order(chat_id, order_id, "已退回"):  # 通知不到管理员就别扣人家的分
+            self.store.add_points(chat_id, user.id, cost)
+
+    async def on_order(self, query: CallbackQuery, order_id: int, delivered: bool) -> None:
+        """调用前已确认点的人是管理员。"""
+        chat_id, status = query.message.chat.id, "已发货" if delivered else "已退回"
+        order = self.store.close_order(chat_id, order_id, status)
+        if not order:
+            await query.answer("这单已经处理过了。")
+            return
+        if not delivered:
+            self.store.add_points(chat_id, *order)
+        await query.answer(status)
+        await query.edit_message_text(f"{query.message.text}\n\n{status}，操作人：{query.from_user.full_name}")
+
+    async def cmd_orders(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        lines = [f"{i}. {name}　{reward}　{status}" for i, name, reward, status in self.store.orders(update.message.chat_id, 10)]
+        await update.message.reply_text("最近的兑换：\n" + "\n".join(lines) if lines else "还没有人兑换。")
+
+    # ---- 邀请 ----
+    async def cmd_invite(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if not await self.points_on(message):
+            return
+        chat_id, user = message.chat_id, message.from_user
+        link = self.store.invite_link(chat_id, user.id)
+        if not link:
+            try:
+                created = await context.bot.create_chat_invite_link(chat_id, name=f"邀请 {user.id}")
+            except TelegramError as error:
+                log.warning("邀请链接建不了：%s", error)
+                await message.reply_text("我还没有「邀请用户」权限，请管理员在群设置里给我打开。")
+                return
+            link = created.invite_link
+            self.store.save_invite_link(chat_id, user.id, link)
+        paid, waiting = self.store.invite_counts(chat_id, user.id)
+        await message.reply_text(
+            f"你的专属链接：\n{link}\n\n每拉一个新人 +{self.store.invite_points(chat_id)} 积分，"
+            f"待满 24 小时才到账，退群会扣回。\n已算数 {paid} 人，等待中 {waiting} 人。",
+            disable_web_page_preview=True,
+        )
+
+    async def cmd_setinvite(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, arg = update.message, argument(update.message)
+        if not arg.isdecimal() or int(arg) > 100_000:
+            now = self.store.invite_points(message.chat_id)
+            await message.reply_text(f"现在拉一个新人给 {now} 分。改：/邀请积分 88")
+            return
+        self.store.set_invite_points(message.chat_id, int(arg))
+        await message.reply_text(f"好了，拉一个新人给 {arg} 分。")
+
+    def record_invite(self, chat_id: int, user: User, link: str) -> None:
+        inviter = self.store.link_owner(chat_id, link)
+        if inviter and inviter != user.id and not user.is_bot and not self.store.been_here(chat_id, user.id):
+            self.store.add_invite(chat_id, user.id, inviter, time.time() + INVITE_SECONDS)
+
+    async def pay_invites(self, bot: Bot, now: float) -> None:
+        for chat_id, user_id, inviter in self.store.due_invites(now, 20):
+            try:
+                member = await bot.get_chat_member(chat_id, user_id)
+            except TelegramError as error:
+                log.warning("查不到被邀请的人 %s，一小时后再查：%s", user_id, error)
+                self.store.delay_invite(chat_id, user_id, now + 3600)
+                continue
+            if member.status in (ChatMember.LEFT, ChatMember.BANNED):
+                self.store.invitee_left(chat_id, user_id)
+            else:
+                self.store.pay_invite(chat_id, user_id, inviter, self.store.invite_points(chat_id))
 
     # ---- 抽奖 ----
     async def cmd_lottery(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -350,8 +532,10 @@ class Community:
                 await self.kick(context.bot, chat_id, user_id)
         for lottery in self.store.due_lotteries(now):
             await self.draw(context.bot, lottery)
+        await self.pay_invites(context.bot, now)
         self.store.prune_activity(today(-KEEP_DAYS))
         self.cooldown = {k: t for k, t in self.cooldown.items() if time.monotonic() - t < PROMPT_COOLDOWN}
+        self.confirming = {k: v for k, v in self.confirming.items() if time.monotonic() - v[1] < CONFIRM_SECONDS}
         self.followers = {k: t for k, t in self.followers.items() if now - t < FOLLOW_CACHE_SECONDS}
 
     # ---- 成员管理 ----

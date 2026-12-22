@@ -34,84 +34,100 @@ SWEEP_BATCH = 20           # 每分钟主动查多少个成员的名字
 SWEEP_AGE = 600            # 同一个人最多 10 分钟查一次
 TRANSLATIONS_PER_MINUTE = 15  # Telegram 限制机器人每群每分钟约 20 条，留点余量给警报
 
-# 命令：英文名 -> (中文名, 菜单说明, 是否只给管理员)
+# 谁能用。收款地址是防骗的根，只认群主本人，连机器人运营者也不能改
+EVERYONE, ADMIN, OWNER, GROUP_OWNER = range(4)
+
+# 命令：英文名 -> (中文名, 菜单说明, 谁能用)
 COMMANDS = {
-    "settings": ("设置", "开关各项功能", True),
-    "langs": ("语言", "设置翻译语言", True),
-    "wallets": ("地址", "查看登记的收款地址", False),
-    "addwallet": ("登记地址", "登记收款地址", True),
-    "delwallet": ("删除地址", "删除登记的地址", True),
-    "words": ("屏蔽词", "查看屏蔽词", True),
-    "block": ("屏蔽", "加屏蔽词", True),
-    "unblock": ("取消屏蔽", "删屏蔽词", True),
-    "ad": ("广告", "回复一条消息，定时重复发", True),
-    "ads": ("广告列表", "查看定时广告", True),
-    "delad": ("停止广告", "按编号停掉广告", True),
-    "welcome": ("欢迎", "设置欢迎新人的话", True),
-    "reply": ("自动回复", "关键词自动回复", True),
-    "replies": ("回复列表", "查看自动回复", True),
-    "delreply": ("删除回复", "删掉一条自动回复", True),
-    "forcesub": ("强制关注", "关注频道才能发言", True),
-    "stats": ("统计", "发言统计", True),
-    "checkin": ("签到", "每天签到拿积分", False),
-    "points": ("积分", "查看我的积分", False),
-    "rank": ("积分榜", "积分排名", False),
-    "addpoints": ("加分", "回复某人，加减积分", True),
-    "lottery": ("抽奖", "发起抽奖", True),
-    "cancel": ("取消抽奖", "按编号取消抽奖", True),
-    "mute": ("禁言", "回复某人，禁言", True),
-    "unmute": ("解禁", "回复某人，解除限制", True),
-    "kick": ("踢", "回复某人，踢出群", True),
-    "ban": ("拉黑", "回复某人，踢出并拉黑", True),
-    "warn": ("警告", "回复某人，警告一次", True),
-    "help": ("帮助", "查看用法", False),
+    "settings": ("设置", "开关各项功能", ADMIN),
+    "langs": ("语言", "设置翻译语言", OWNER),
+    "wallets": ("地址", "查看登记的收款地址", EVERYONE),
+    "addwallet": ("登记地址", "登记收款地址", GROUP_OWNER),
+    "delwallet": ("删除地址", "删除登记的地址", GROUP_OWNER),
+    "words": ("屏蔽词", "查看屏蔽词", ADMIN),
+    "block": ("屏蔽", "加屏蔽词", ADMIN),
+    "unblock": ("取消屏蔽", "删屏蔽词", ADMIN),
+    "ad": ("广告", "回复一条消息，定时重复发", OWNER),
+    "ads": ("广告列表", "查看定时广告", ADMIN),
+    "delad": ("停止广告", "按编号停掉广告", OWNER),
+    "welcome": ("欢迎", "设置欢迎新人的话", OWNER),
+    "reply": ("自动回复", "关键词自动回复", ADMIN),
+    "replies": ("回复列表", "查看自动回复", ADMIN),
+    "delreply": ("删除回复", "删掉一条自动回复", ADMIN),
+    "forcesub": ("强制关注", "关注频道才能发言", OWNER),
+    "stats": ("统计", "发言统计", ADMIN),
+    "checkin": ("签到", "每天签到拿积分", EVERYONE),
+    "points": ("积分", "查看我的积分", EVERYONE),
+    "rank": ("积分榜", "积分排名", EVERYONE),
+    "redeem": ("兑换", "用积分换奖励", EVERYONE),
+    "invite": ("邀请链接", "拿专属链接，拉人加分", EVERYONE),
+    "orders": ("兑换记录", "最近的兑换", EVERYONE),
+    "setcheckin": ("签到积分", "设置签到给多少分", OWNER),
+    "checkinbuttons": ("签到按钮", "签到消息下面挂按钮", OWNER),
+    "addreward": ("兑换奖励", "添加可兑换的奖励", OWNER),
+    "delreward": ("删除奖励", "按编号删除奖励", OWNER),
+    "setinvite": ("邀请积分", "设置拉一个人给多少分", OWNER),
+    "addpoints": ("加分", "回复某人，加减积分", OWNER),
+    "lottery": ("抽奖", "发起抽奖", ADMIN),
+    "cancel": ("取消抽奖", "按编号取消抽奖", ADMIN),
+    "mute": ("禁言", "回复某人，禁言", ADMIN),
+    "unmute": ("解禁", "回复某人，解除限制", ADMIN),
+    "kick": ("踢", "回复某人，踢出群", ADMIN),
+    "ban": ("拉黑", "回复某人，踢出并拉黑", ADMIN),
+    "warn": ("警告", "回复某人，警告一次", ADMIN),
+    "help": ("帮助", "查看用法", EVERYONE),
 }
 CHINESE = {chinese: name for name, (chinese, _, _) in COMMANDS.items()}
-BARE = {"设置", "帮助", "广告列表", "统计", "签到", "积分", "积分榜"}  # 单独发这几个词，不加斜杠也认
+BARE = {"设置", "帮助", "广告列表", "统计", "签到", "积分", "积分榜", "兑换", "邀请链接", "兑换记录"}  # 单独发这几个词，不加斜杠也认
 
 HELP = """我是群管家，拉我进群并设为管理员（给「删除消息」和「封禁用户」权限）就能用。
 
 【所有人】
-签到　每天拿 10 积分
-积分　看自己的积分
-积分榜　看排名
+签到　每天拿积分
+积分　积分榜　看积分和排名
+兑换　兑换记录　用积分换奖励
+邀请链接　拉新人拿积分
 /地址　看本群登记的收款地址
 
-【管理员：设置】
+【群主】
 设置　开关各项功能（新人验证在这里开）
 /语言 zh km en　翻译语言
 /欢迎 欢迎 {名字} 来到 {群名}
 /强制关注 @频道　关注了才能发言
+/登记地址 T...　/删除地址 T...
+/广告 120　回复一条消息，每 120 分钟发一次
+/停止广告 编号
+/签到积分 88　后面再写个数，就是连签每天多加的分
+/签到按钮　下一行起写：文字 | 链接
+/兑换奖励 三个月会员 | 11111　/删除奖励 编号
+/邀请积分 88
+/加分 50　回复某人，扣分写 -50
+
+【管理员】
+/屏蔽 词　/取消屏蔽 词　/屏蔽词
 /自动回复 关键词 | 回复内容
 /回复列表　/删除回复 关键词
-
-【管理员：防骗防广告】
-/登记地址 T...　/删除地址 T...
-/屏蔽 词　/取消屏蔽 词　/屏蔽词
-
-【管理员：运营】
-/广告 120　回复一条消息，每 120 分钟发一次
-广告列表　/停止广告 编号
 /抽奖 奖品 | 中奖人数 | 几分钟后开奖 | 报名积分
 /取消抽奖 编号
-/加分 50　回复某人，扣分写 -50
-统计　发言统计
+统计　广告列表
 
-【管理员：管人，都要回复那个人的消息】
+【管理员管人，都要回复那个人的消息】
 /禁言 60　/解禁　/踢　/拉黑　/警告 原因
 
 没带斜杠的几个，直接发字就行。"""
 
 INTRO = """大家好，我是群管家：自动翻译、拦广告、核对收款地址、改名提醒、积分抽奖。
 请管理员给我「删除消息」和「封禁用户」权限，再发 /设置。
-说明：开着翻译时，消息会发给翻译接口处理。我不保存聊天内容，只记录成员的名字、用户名、发言条数和积分。"""
+说明：开着翻译时，消息会发给翻译接口处理。机器人的运营者可以协助改设置，但不能改登记的收款地址。
+我不保存聊天内容，只记录成员的名字、用户名、发言条数和积分。"""
 
 
 class Guard:
-    def __init__(self, store: Store, translator: Translator | None, daily_limit: int):
+    def __init__(self, store: Store, translator: Translator | None, daily_limit: int, operator: int = 0):
         self.store = store
         self.translator = translator
         self.daily_limit = daily_limit
+        self.operator = operator  # 机器人运营者的用户 ID，0 表示没设
         self.community = Community(self)
         self.admin_cache: dict[int, tuple[float, dict[int, ChatMember]]] = {}
         self.history: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=10))
@@ -130,13 +146,23 @@ class Guard:
 
     async def can_restrict(self, bot: Bot, chat_id: int, user_id: int) -> bool:
         """这个管理员自己有没有封禁权。没有的话，不能借机器人的手去封人。"""
+        if self.operator and user_id == self.operator:
+            return True
         member = (await self.admins(bot, chat_id)).get(user_id)
         return bool(member) and (member.status == ChatMember.OWNER or bool(member.can_restrict_members))
 
     async def sent_by_admin(self, bot: Bot, message: Message) -> bool:
         if message.sender_chat:  # 匿名管理员发言时，sender_chat 就是本群；其他频道身份不算
             return message.sender_chat.id == message.chat_id
-        return bool(message.from_user) and message.from_user.id in await self.admins(bot, message.chat_id)
+        return bool(message.from_user) and await self.allowed(bot, message.chat_id, message.from_user.id, ADMIN)
+
+    async def allowed(self, bot: Bot, chat_id: int, user_id: int, level: int) -> bool:
+        if level == EVERYONE:
+            return True
+        if self.operator and user_id == self.operator and level != GROUP_OWNER:
+            return True
+        member = (await self.admins(bot, chat_id)).get(user_id)
+        return bool(member) and (level == ADMIN or member.status == ChatMember.OWNER)
 
     # ---- 收消息 ----
     async def on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -267,10 +293,13 @@ class Guard:
         was, now = is_in_group(change.old_chat_member), is_in_group(change.new_chat_member)
         if now and not user.is_bot:
             suspicious = await self.check_identity(context.bot, change.chat, user, joined=not was)
+            if not was and change.invite_link:
+                self.community.record_invite(change.chat.id, user, change.invite_link.invite_link)
             if not was and not suspicious:
                 await self.community.on_join(context.bot, change.chat, change.new_chat_member, change.from_user)
         elif was and not now:
             self.store.forget_member(change.chat.id, user.id)
+            self.store.invitee_left(change.chat.id, user.id)
             pending = self.store.take_pending(change.chat.id, user.id)
             if pending:  # 没答题就退群：短暂封一下，清掉禁言状态，下次进来重新答题
                 await self.community.remove(context.bot, change.chat.id, pending[1])
@@ -377,10 +406,12 @@ class Guard:
 
     # ---- 命令 ----
     async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        await update.effective_message.reply_text(HELP)
+        message = update.effective_message
+        extra = f"\n\n你的用户 ID：{message.from_user.id}" if message.chat.type == Chat.PRIVATE else ""
+        await message.reply_text(HELP + extra)
 
     async def cmd_settings(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        await update.message.reply_text("点一下开关：", reply_markup=self.settings_markup(update.message.chat_id))
+        await update.message.reply_text("点一下开关（只有群主能改）：", reply_markup=self.settings_markup(update.message.chat_id))
 
     def settings_markup(self, chat_id: int) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
@@ -471,12 +502,21 @@ class Guard:
         done = arg.isdecimal() and self.store.remove_ad(update.message.chat_id, int(arg))
         await update.message.reply_text(f"广告 {arg} 已停。" if done else "没有这个编号，发 /广告列表 查看。")
 
-    def admin_only(self, handler):
+    def restricted(self, handler, level: int):
         async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-            if await self.sent_by_admin(context.bot, update.message):
-                await handler(update, context)
+            message = update.message
+            if message.sender_chat:  # 匿名身份：只知道是某个管理员，分不出是不是群主
+                ok = level == ADMIN and message.sender_chat.id == message.chat_id
             else:
-                await update.message.reply_text("这个命令只有管理员能用。")
+                ok = await self.allowed(context.bot, message.chat_id, message.from_user.id, level)
+            if ok:
+                await handler(update, context)
+            elif level == ADMIN:
+                await message.reply_text("这个命令只有管理员能用。")
+            else:
+                await message.reply_text(
+                    "这个命令只有群主能用。" + ("你现在是匿名身份，群主请先关掉匿名再发。" if message.sender_chat else "")
+                )
         return wrapped
 
     async def on_chinese_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -492,7 +532,8 @@ class Guard:
 
     def handler_for(self, name: str):
         handler = getattr(self, f"cmd_{name}", None) or getattr(self.community, f"cmd_{name}")
-        return self.admin_only(handler) if COMMANDS[name][2] else handler
+        level = COMMANDS[name][2]
+        return handler if level == EVERYONE else self.restricted(handler, level)
 
     async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -507,11 +548,20 @@ class Guard:
         if kind == "join":
             await self.community.on_enter(query, int(values[0]))
             return
-        if query.from_user.id not in await self.admins(context.bot, chat_id):
+        if kind == "r":
+            await self.community.on_redeem(context.bot, query, int(values[0]))
+            return
+        if not await self.allowed(context.bot, chat_id, query.from_user.id, ADMIN):
             await query.answer("只有管理员能点。", show_alert=True)
+            return
+        if kind in ("done", "back"):
+            await self.community.on_order(query, int(values[0]), kind == "done")
             return
         action, _, value = query.data.partition(":")
         if action == "set" and value in FEATURES:
+            if not await self.allowed(context.bot, chat_id, query.from_user.id, OWNER):
+                await query.answer("只有群主能改设置。", show_alert=True)
+                return
             self.store.toggle(chat_id, value)
             await query.answer()
             await query.edit_message_reply_markup(self.settings_markup(chat_id))
@@ -605,7 +655,7 @@ def register(app: Application, guard: Guard) -> None:
     )
     app.add_handler(ChatMemberHandler(guard.on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(guard.on_my_status, ChatMemberHandler.MY_CHAT_MEMBER))
-    app.add_handler(CallbackQueryHandler(guard.on_button, pattern=r"^(set:\w+|pass:\d+|ban:\d+|join:\d+|v:\d+:\d+)$"))
+    app.add_handler(CallbackQueryHandler(guard.on_button, pattern=r"^(set:\w+|pass:\d+|ban:\d+|join:\d+|v:\d+:\d+|(?:r|done|back):\d+)$"))
     new = filters.UpdateType.MESSAGE
     app.add_handler(CommandHandler("start", guard.cmd_help, new))
     for name in COMMANDS:
@@ -637,7 +687,8 @@ def main() -> None:
     if not translator:
         log.warning("翻译接口没配齐，翻译功能关闭，其他功能照常。")
 
-    guard = Guard(Store(os.getenv("DB_PATH", "guard.db")), translator, int(os.getenv("DAILY_TRANSLATE_LIMIT", "300")))
+    guard = Guard(Store(os.getenv("DB_PATH", "guard.db")), translator, int(os.getenv("DAILY_TRANSLATE_LIMIT") or 300),
+                  int(os.getenv("OWNER_ID") or 0))
     app = Application.builder().token(token).post_init(set_menu).build()
     register(app, guard)
     app.job_queue.run_repeating(guard.sweep_names, 60, first=30)

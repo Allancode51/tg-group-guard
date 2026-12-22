@@ -4,7 +4,6 @@ import asyncio
 import json
 import time
 
-import pytest
 from telegram import Update
 from telegram.ext import Application
 from telegram.request import BaseRequest
@@ -45,6 +44,8 @@ class FakeTelegram(BaseRequest):
             admins.append({"status": "administrator", "user": BOT, **RIGHTS})
         admins += self.extra_admins
         result = {
+            "createChatInviteLink": {"invite_link": "https://t.me/+abc", "creator": BOT, "creates_join_request": False,
+                                     "is_primary": False, "is_revoked": False},
             "getChat": self.chat, "getMe": BOT, "getChatAdministrators": admins, "copyMessage": {"message_id": message["message_id"]},
             "getChatMember": self.members.get(params.get("user_id")),
             "sendMessage": message, "editMessageText": message, "editMessageReplyMarkup": message,
@@ -168,7 +169,7 @@ async def test_wallet_guard(w):
 @scenario()
 async def test_members_cannot_use_admin_commands(w):
     await w.message(f"/addwallet {TRON}")
-    assert w.store.wallets(CHAT) == [] and "只有管理员" in w.said
+    assert w.store.wallets(CHAT) == [] and "只有群主" in w.said
 
 
 @scenario()
@@ -213,7 +214,7 @@ async def test_settings_toggle_turns_translation_off(w):
 @scenario()
 async def test_chinese_commands_work_for_admin_only(w):
     await w.message(f"/登记地址 {TRON}")
-    assert w.store.wallets(CHAT) == [] and "只有管理员" in w.said
+    assert w.store.wallets(CHAT) == [] and "只有群主" in w.said
     await w.message(f"/登记地址 {TRON}", user=ADMIN)
     assert w.store.wallets(CHAT) == [TRON]
     await w.message("/屏蔽 日赚过万", user=ADMIN)
